@@ -14,6 +14,13 @@ const marketplaceSchema = new mongoose.Schema(
       lowercase: true,
       trim: true,
     },
+    adapterType: {
+      type: String,
+      enum: ['amazon', 'flipkart', 'meesho', 'shopify', 'generic'],
+      default: 'generic',
+      lowercase: true,
+      trim: true,
+    },
     status: {
       type: String,
       enum: ['CONNECTED', 'DISCONNECTED', 'ERROR'],
@@ -23,6 +30,27 @@ const marketplaceSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    sellerId: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    externalMarketplaceId: {
+      type: String,
+      default: '',
+      trim: true,
+    },
+    region: {
+      type: String,
+      enum: ['eu', 'na', 'fe'],
+      default: 'eu',
+      lowercase: true,
+    },
+    locationId: {
+      type: String,
+      default: '',
+      trim: true,
+    },
     apiKey: {
       type: String,
       default: '',
@@ -31,7 +59,15 @@ const marketplaceSchema = new mongoose.Schema(
       type: String,
       default: '',
     },
+    refreshToken: {
+      type: String,
+      default: '',
+    },
     webhookSecret: {
+      type: String,
+      default: '',
+    },
+    lastError: {
       type: String,
       default: '',
     },

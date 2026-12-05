@@ -4,12 +4,15 @@
  * Provides the unified contract required by CIMS:
  * - receiveOrder(rawPayload)
  * - normalizeOrder(rawOrder)
- * - updateInventory(sku, quantity)
+ * - updateInventory(sku, quantity, context)
  * - getInventory(sku)
  * - cancelOrder(marketplaceOrderId, reason)
- * - verifyWebhook(signature, body)
+ * - verifyWebhook(signature, body, marketplace)
+ * - testConnection(marketplace)
+ * - fetchRecentOrders(marketplace, createdAfter)
  *
- * Includes built-in simulated platform behavior with local mock storage and configurable failure injection.
+ * Supports both Simulation Mode (in-memory mock store + chaos failure injection)
+ * and Live API Mode (delegated to platform subclasses).
  */
 class BaseAdapter {
   constructor(name, code) {
@@ -36,21 +39,22 @@ class BaseAdapter {
   checkInjectedFailure() {
     if (this.failNextRequest) {
       this.failNextRequest = false;
-      throw new Error(`[${this.name} API Error] 503 Service Unavailable (Simulated Failure for testing)`);
+      throw new Error(
+        `[${this.name} API Error] 503 Service Unavailable (Simulated Failure for testing)`
+      );
     }
   }
 
   /**
    * Verify authenticity of incoming webhook
    */
-  async verifyWebhook(signature, body) {
-    // In simulation mode, accept if provided or fallback
+  async verifyWebhook(signature, body, marketplace = null) {
     return true;
   }
 
   /**
-   * Normalize an external platform order into CIMS internal order format
-   * Must return { marketplaceOrderId, customer, items: [{ sku, quantity, unitPrice }], totalAmount }
+   * Normalize an external platform order into CIMS internal order format.
+   * Must return { marketplaceOrderId, customer, items: [{ sku, quantity, unitPrice }], totalAmount }.
    */
   normalizeOrder(rawOrder) {
     throw new Error(`normalizeOrder() not implemented for ${this.name}`);
@@ -65,10 +69,15 @@ class BaseAdapter {
   }
 
   /**
-   * Push stock quantity update to the marketplace
+   * Push stock quantity update to the marketplace (simulated or live)
    */
-  async updateInventory(sku, quantity) {
+  async updateInventory(sku, quantity, context = {}) {
     this.checkInjectedFailure();
+
+    if (context?.marketplace && context.marketplace.isSimulated === false) {
+      return await this.pushLiveInventory(sku, quantity, context);
+    }
+
     this.simulatedStock.set(sku, quantity);
     return {
       marketplace: this.name,
@@ -78,6 +87,55 @@ class BaseAdapter {
       timestamp: new Date().toISOString(),
       isSimulated: this.isSimulated,
     };
+  }
+
+  /**
+   * Subclasses override this to push inventory updates to real marketplace APIs.
+   */
+  async pushLiveInventory(sku, quantity, context = {}) {
+    throw new Error(
+      `[${this.name}] Live API inventory sync is not implemented for this adapter. Switch to Simulation Mode or configure a supported live adapter (Amazon / Flipkart).`
+    );
+  }
+
+  /**
+   * Verify live API credentials against the marketplace
+   */
+  async testConnection(marketplace) {
+    this.checkInjectedFailure();
+
+    if (!marketplace || marketplace.isSimulated !== false) {
+      return {
+        connected: true,
+        mode: 'SIMULATED',
+        message: `${this.name} is operating in Simulation Mode`,
+      };
+    }
+
+    return await this.verifyLiveConnection(marketplace);
+  }
+
+  async verifyLiveConnection(marketplace) {
+    throw new Error(
+      `[${this.name}] Live connection verification is not supported for this adapter.`
+    );
+  }
+
+  /**
+   * Pull recent orders from live marketplace API
+   */
+  async fetchRecentOrders(marketplace, createdAfter = null) {
+    this.checkInjectedFailure();
+
+    if (!marketplace || marketplace.isSimulated !== false) {
+      return [];
+    }
+
+    return await this.pullLiveOrders(marketplace, createdAfter);
+  }
+
+  async pullLiveOrders(marketplace, createdAfter = null) {
+    throw new Error(`[${this.name}] Live order polling is not supported for this adapter.`);
   }
 
   /**

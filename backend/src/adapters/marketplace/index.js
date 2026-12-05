@@ -34,8 +34,28 @@ const adapters = {
   shopify: new ShopifyAdapter(),
 };
 
-const getAdapter = (marketplaceCode) => {
-  const code = String(marketplaceCode).toLowerCase();
+const inferAdapterType = (code) => {
+  const lower = String(code || '').toLowerCase();
+  if (lower.startsWith('amazon')) return 'amazon';
+  if (lower.startsWith('flipkart')) return 'flipkart';
+  if (lower.startsWith('meesho')) return 'meesho';
+  if (lower.startsWith('shopify')) return 'shopify';
+  return lower;
+};
+
+const getAdapter = (marketplaceCode, adapterType = null) => {
+  const code = String(marketplaceCode || '').toLowerCase();
+  const explicitType = adapterType ? String(adapterType).toLowerCase() : null;
+
+  if (explicitType && explicitType !== 'generic' && adapters[explicitType]) {
+    return adapters[explicitType];
+  }
+
+  const inferred = inferAdapterType(code);
+  if (adapters[inferred]) {
+    return adapters[inferred];
+  }
+
   if (!adapters[code]) {
     adapters[code] = new GenericMarketplaceAdapter(code.toUpperCase(), code);
   }

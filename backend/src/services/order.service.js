@@ -1,8 +1,12 @@
-const { Order, Product, Marketplace, OutboxEvent } = require('../models');
+const { Order, Product, Marketplace, MarketplaceListing, OutboxEvent } = require('../models');
 const inventoryService = require('./inventory.service');
 const allocationService = require('./allocation.service');
 const ApiError = require('../utils/ApiError');
 const { emitOrderCreated } = require('../sockets/socketHandler');
+
+function escapeRegex(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 class OrderService {
   /**
@@ -36,7 +40,25 @@ class OrderService {
     let calculatedTotal = 0;
 
     for (const item of items) {
-      const product = await Product.findOne({ sku: item.sku.toUpperCase() });
+      if (!item?.sku) {
+        throw new ApiError(400, 'Order item is missing a SKU');
+      }
+
+      let product = null;
+      if (marketplaceId) {
+        const listing = await MarketplaceListing.findOne({
+          marketplaceId,
+          externalSKU: { $regex: new RegExp(`^${escapeRegex(item.sku)}$`, 'i') },
+        });
+        if (listing) {
+          product = await Product.findById(listing.productId);
+        }
+      }
+
+      if (!product) {
+        product = await Product.findOne({ sku: String(item.sku).toUpperCase() });
+      }
+
       if (!product) {
         throw new ApiError(404, `Product with SKU ${item.sku} does not exist in CIMS catalog`);
       }

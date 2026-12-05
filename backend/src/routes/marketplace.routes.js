@@ -15,6 +15,34 @@ router.post(
   marketplaceController.createMarketplace
 );
 
+router.put(
+  '/:id/credentials',
+  protect,
+  authorize('super_admin', 'inventory_manager'),
+  marketplaceController.updateMarketplaceCredentials
+);
+
+router.post(
+  '/:id/test-connection',
+  protect,
+  authorize('super_admin', 'inventory_manager'),
+  marketplaceController.testMarketplaceConnection
+);
+
+router.post(
+  '/:id/pull-orders',
+  protect,
+  authorize('super_admin', 'inventory_manager'),
+  marketplaceController.pullMarketplaceOrders
+);
+
+router.patch(
+  '/:id/listings/:listingId',
+  protect,
+  authorize('super_admin', 'inventory_manager'),
+  marketplaceController.updateListingMapping
+);
+
 router.patch(
   '/:id/status',
   protect,

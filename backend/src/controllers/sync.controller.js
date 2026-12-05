@@ -56,12 +56,24 @@ const retrySyncJob = asyncHandler(async (req, res) => {
   const job = await SyncJob.findById(req.params.id);
   if (!job) throw new ApiError(404, 'Sync job not found');
 
-  const results = await syncService.syncProductToAllMarketplaces(job.productId, null);
+  const results = await syncService.syncProductToAllMarketplaces(
+    job.productId,
+    null,
+    job.marketplaceId
+  );
+  const targetResult = results[0];
+
   job.retryCount += 1;
-  job.status = 'COMPLETED';
+  if (targetResult && targetResult.status === 'FAILED') {
+    job.status = 'FAILED';
+    job.errorMessage = targetResult.error || 'Retry failed';
+  } else {
+    job.status = 'COMPLETED';
+    job.errorMessage = '';
+  }
   await job.save();
 
-  return new ApiResponse(200, 'Sync job retried successfully', results).send(res, 200);
+  return new ApiResponse(200, 'Sync job retried', results).send(res, 200);
 });
 
 const getSyncStatus = asyncHandler(async (req, res) => {

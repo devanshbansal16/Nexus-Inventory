@@ -1,22 +1,30 @@
 const { Marketplace, MarketplaceListing, SyncJob, OutboxEvent, Product } = require('../models');
-const { getAdapter, getAllAdapters } = require('../adapters/marketplace');
+const { getAdapter } = require('../adapters/marketplace');
 const inventoryService = require('./inventory.service');
 const { emitSyncEvent, emitNotification } = require('../sockets/socketHandler');
 
 class SyncService {
   /**
-   * Broadcast updated stock for a product to all connected marketplaces
+   * Broadcast updated stock for a product to connected marketplaces (all, or a specific target marketplace)
    */
-  async syncProductToAllMarketplaces(productId, triggeringMarketplaceId = null) {
+  async syncProductToAllMarketplaces(
+    productId,
+    triggeringMarketplaceId = null,
+    onlyMarketplaceId = null
+  ) {
     const product = await Product.findById(productId);
-    if (!product) return;
+    if (!product) return [];
 
     // 1. Calculate source-of-truth available stock across all warehouses
     const totalStock = await inventoryService.getTotalStock(productId);
     const availableStock = totalStock.availableStock;
 
-    // 2. Fetch all active marketplaces
-    const marketplaces = await Marketplace.find({ status: 'CONNECTED' });
+    // 2. Fetch active marketplaces
+    const mpQuery = { status: 'CONNECTED' };
+    if (onlyMarketplaceId) {
+      mpQuery._id = onlyMarketplaceId;
+    }
+    const marketplaces = await Marketplace.find(mpQuery);
 
     const syncResults = [];
 
@@ -32,7 +40,7 @@ class SyncService {
           productId: product._id,
           marketplaceId: mp._id,
           internalSKU: product.sku,
-          externalSKU: `${mp.code.toUpperCase()}-${product.sku}`,
+          externalSKU: mp.isSimulated === false ? product.sku : `${mp.code.toUpperCase()}-${product.sku}`,
           externalProductId: `${mp.code.toUpperCase()}-${Math.floor(1000 + Math.random() * 9000)}`,
           channelAllocatedStock: availableStock,
           lastPublishedStock: 0,
@@ -58,8 +66,11 @@ class SyncService {
       const startTime = Date.now();
 
       try {
-        const adapter = getAdapter(mp.code);
-        const result = await adapter.updateInventory(listing.externalSKU || product.sku, publishQuantity);
+        const adapter = getAdapter(mp.code, mp.adapterType);
+        await adapter.updateInventory(listing.externalSKU || product.sku, publishQuantity, {
+          marketplace: mp,
+          listing,
+        });
 
         syncJob.status = 'COMPLETED';
         syncJob.durationMs = Date.now() - startTime;
@@ -72,9 +83,16 @@ class SyncService {
         listing.errorMessage = '';
         await listing.save();
 
+        if (mp.lastError) {
+          mp.lastError = '';
+          await mp.save();
+        }
+
         syncResults.push({
+          marketplaceId: mp._id,
           marketplace: mp.name,
           code: mp.code,
+          isSimulated: mp.isSimulated !== false,
           publishedStock: publishQuantity,
           status: 'SUCCESS',
         });
@@ -91,9 +109,14 @@ class SyncService {
         listing.errorMessage = err.message;
         await listing.save();
 
+        mp.lastError = err.message;
+        await mp.save();
+
         syncResults.push({
+          marketplaceId: mp._id,
           marketplace: mp.name,
           code: mp.code,
+          isSimulated: mp.isSimulated !== false,
           publishedStock: publishQuantity,
           status: 'FAILED',
           error: err.message,
@@ -107,6 +130,14 @@ class SyncService {
           severity: 'error',
         });
       }
+    }
+
+    // Mark matching pending outbox events as published if this full broadcast succeeded
+    if (!onlyMarketplaceId && syncResults.length > 0 && syncResults.every((r) => r.status === 'SUCCESS')) {
+      await OutboxEvent.updateMany(
+        { aggregateId: String(product._id), status: 'PENDING' },
+        { $set: { status: 'PUBLISHED', publishedAt: new Date() } }
+      );
     }
 
     // Real-time broadcast
@@ -129,6 +160,9 @@ class SyncService {
       .sort({ createdAt: 1 })
       .limit(batchSize);
 
+    // Deduplicate productIds in this batch so one order doesn't run N redundant syncs
+    const processedProductIds = new Set();
+
     for (const evt of events) {
       evt.status = 'PROCESSING';
       await evt.save();
@@ -140,8 +174,11 @@ class SyncService {
           evt.eventType === 'INVENTORY_RELEASED' ||
           evt.eventType === 'INVENTORY_RESTOCKED'
         ) {
-          const productId = evt.aggregateId || evt.payload?.productId;
-          await this.syncProductToAllMarketplaces(productId);
+          const productId = String(evt.aggregateId || evt.payload?.productId);
+          if (!processedProductIds.has(productId)) {
+            processedProductIds.add(productId);
+            await this.syncProductToAllMarketplaces(productId);
+          }
         }
 
         evt.status = 'PUBLISHED';
@@ -159,12 +196,16 @@ class SyncService {
   /**
    * Reconcile all product listings against centralized inventory source of truth
    */
-  async reconcileAllInventory() {
+  async reconcileAllInventory(onlyMarketplaceId = null) {
     const products = await Product.find({ isActive: true });
     const results = [];
 
     for (const prod of products) {
-      const syncResult = await this.syncProductToAllMarketplaces(prod._id);
+      const syncResult = await this.syncProductToAllMarketplaces(
+        prod._id,
+        null,
+        onlyMarketplaceId
+      );
       results.push({ sku: prod.sku, syncResult });
     }
 
